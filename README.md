@@ -38,8 +38,10 @@ The button appears on the Downloads page a few seconds after Steam has started.
 ## Uninstall
 
 **Settings › Apps › Installed apps › Steam Update All Button › Uninstall**, or double-click
-`Uninstall.cmd`. This removes the button, the background helper, the startup entry, the
+`Uninstall.cmd`. This removes the button, the background helper, the autostart task, the
 developer-interface flag and the program folder.
+
+**Updating:** extract the new ZIP and run `Install.cmd` again. It replaces the old version.
 
 ## How it works
 
@@ -47,9 +49,12 @@ Steam's user interface is a web page rendered by a built-in Chromium. Steam has 
 interface for it, which it enables when the empty file `.cef-enable-remote-debugging` exists in the
 Steam folder. It only listens on `127.0.0.1:8080`.
 
-- `src/SteamUpdateAllButton.ps1` runs invisibly in the background (started with Windows). Every
-  10 seconds it checks whether Steam is running and the button is loaded; if not, it loads
-  `src/update-all-button.js` into Steam through that interface. CPU use is about 0.05 % of one core.
+- `src/SteamUpdateAllButton.ps1` runs invisibly in the background. Every 10 seconds it checks
+  whether Steam is running and the button is loaded; if not, it loads `src/update-all-button.js`
+  into Steam through that interface. CPU use is about 0.05 % of one core.
+- A Windows Task Scheduler task *Steam Update All Button* (your user, no admin rights) starts the
+  helper at logon. It also checks once a minute whether the helper is still running and restarts
+  it if it has stopped. While the helper runs, this check does nothing.
 - `src/update-all-button.js` adds the button and calls the same internal function Steam uses for
   drag & drop (`SteamClient.Downloads.SetQueueIndex`).
 
@@ -72,6 +77,8 @@ No Steam files are modified apart from the empty flag file. Nothing is sent over
   *Scheduled* header. It still works there. Please open an issue.
 - **Port 8080 in use:** Steam's developer interface needs port 8080. Another program using that
   port prevents it from starting.
+- **Task Scheduler shows `0x800710E0` as the last result:** that is normal. The once-a-minute
+  check found the helper already running and did not start a second one.
 
 ## Command line
 

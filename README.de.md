@@ -41,8 +41,11 @@ Der Button erscheint wenige Sekunden nach dem Steam-Start auf der Download-Seite
 ## Deinstallation
 
 **Einstellungen › Apps › Installierte Apps › Steam Update All Button › Deinstallieren**, oder
-`Uninstall.cmd` doppelklicken. Das entfernt Button, Hintergrund-Helfer, Autostart,
+`Uninstall.cmd` doppelklicken. Das entfernt Button, Hintergrund-Helfer, Autostart-Aufgabe,
 Schalter-Datei und Programmordner.
+
+**Aktualisieren:** Die neue ZIP-Datei entpacken und `Install.cmd` erneut ausführen. Die alte
+Version wird dabei ersetzt.
 
 ## Wie es funktioniert
 
@@ -50,10 +53,13 @@ Steams Oberfläche ist eine Webseite in einem eingebauten Chromium. Steam hat da
 Entwickler-Schnittstelle, die es aktiviert, sobald im Steam-Ordner die leere Datei
 `.cef-enable-remote-debugging` liegt. Sie ist nur unter `127.0.0.1:8080` erreichbar.
 
-- `src/SteamUpdateAllButton.ps1` läuft unsichtbar im Hintergrund (Start mit Windows). Alle
-  10 Sekunden prüft es, ob Steam läuft und der Button geladen ist; falls nicht, lädt es
-  `src/update-all-button.js` über diese Schnittstelle in Steam. Die CPU-Last liegt bei etwa
-  0,05 % eines Kerns.
+- `src/SteamUpdateAllButton.ps1` läuft unsichtbar im Hintergrund. Alle 10 Sekunden prüft es, ob
+  Steam läuft und der Button geladen ist; falls nicht, lädt es `src/update-all-button.js` über
+  diese Schnittstelle in Steam. Die CPU-Last liegt bei etwa 0,05 % eines Kerns.
+- Eine Aufgabe *Steam Update All Button* in der Windows-Aufgabenplanung (dein Benutzer, keine
+  Administratorrechte) startet den Helfer bei der Anmeldung. Außerdem prüft sie jede Minute, ob er
+  noch läuft, und startet ihn neu, falls er gestoppt ist. Solange er läuft, tut diese Prüfung
+  nichts.
 - `src/update-all-button.js` fügt den Button ein und ruft dieselbe interne Funktion auf, die Steam
   beim Drag & Drop benutzt (`SteamClient.Downloads.SetQueueIndex`).
 
@@ -78,6 +84,8 @@ gesendet.
   die Überschrift *Geplant* aus. Er funktioniert dort weiter. Bitte ein Issue anlegen.
 - **Port 8080 belegt:** Steams Entwickler-Schnittstelle braucht Port 8080. Belegt ein anderes
   Programm diesen Port, startet sie nicht.
+- **Aufgabenplanung zeigt `0x800710E0` als letztes Ergebnis:** Das ist normal. Die minütliche
+  Prüfung hat den Helfer bereits laufend vorgefunden und keinen zweiten gestartet.
 
 ## Kommandozeile
 

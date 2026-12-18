@@ -11,14 +11,18 @@
   Without parameters the script runs as an invisible background helper: it loads the button as
   soon as Steam is running and again after every Steam restart.
 
+  The helper is started by a Windows Task Scheduler task of the current user (no admin rights
+  needed): at logon, and once a minute as a watchdog. While the helper runs, the watchdog does
+  nothing; if the helper has stopped for any reason, it is started again.
+
   https://github.com/DanteGE/steam-update-all-button
 
 .PARAMETER Install
   Copies the files to %LOCALAPPDATA%\SteamUpdateAllButton, enables Steam's developer interface,
-  adds the helper to Windows startup, registers an uninstall entry and starts the helper.
+  registers the autostart task, registers an uninstall entry and starts the helper.
 
 .PARAMETER Uninstall
-  Removes everything: button, helper, startup entry, developer interface flag, uninstall entry and
+  Removes everything: button, helper, autostart task, developer interface flag, uninstall entry and
   program folder.
 
 .PARAMETER RunNow
@@ -46,7 +50,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $AppName       = 'Steam Update All Button'
-$AppVersion    = '1.0.0'
+$AppVersion    = '1.1.0'
 $AppId         = 'SteamUpdateAllButton'
 $AppUrl        = 'https://github.com/DanteGE/steam-update-all-button'
 $ScriptName    = 'SteamUpdateAllButton.ps1'
@@ -55,7 +59,8 @@ $SourceDir     = Split-Path -Parent $MyInvocation.MyCommand.Path
 $AppDir        = Join-Path $env:LOCALAPPDATA $AppId
 $AppScript     = Join-Path $AppDir $ScriptName
 $LogPath       = Join-Path $AppDir 'helper.log'
-$StartupLink   = Join-Path ([Environment]::GetFolderPath('Startup')) "$AppName.lnk"
+$TaskName      = $AppName
+$StartupLink   = Join-Path ([Environment]::GetFolderPath('Startup')) "$AppName.lnk"   # 1.0.0 / fallback
 $UninstallKey  = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$AppId"
 $DebugFlagName = '.cef-enable-remote-debugging'
 $JsPath        = Join-Path $SourceDir $JsName
@@ -150,6 +155,43 @@ function Get-HelperCommand {
   return @{ File = $conhost; Args = "--headless `"$ps`" -NoProfile -ExecutionPolicy Bypass -File `"$AppScript`"" }
 }
 
+function Register-HelperTask([hashtable]$Cmd) {
+  $user      = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+  $action    = New-ScheduledTaskAction -Execute $Cmd.File -Argument $Cmd.Args -WorkingDirectory $AppDir
+  $atLogon   = New-ScheduledTaskTrigger -AtLogOn -User $user
+  # Watchdog: fires every minute. While the helper runs, the new start is ignored
+  # (MultipleInstances IgnoreNew, no process is created); if the helper has stopped, it starts again.
+  $watchdog  = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+  $watchdog.Repetition.StopAtDurationEnd = $false
+  $settings  = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) `
+                 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -DontStopOnIdleEnd
+  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+  $task = New-ScheduledTask -Action $action -Trigger $atLogon, $watchdog -Settings $settings -Principal $principal `
+            -Description "$AppName - starts the background helper at logon and restarts it if it stops. $AppUrl"
+  $null = Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -InputObject $task -Force
+}
+
+function Remove-HelperTask {
+  try {
+    $t = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    if (-not $t) { return $false }
+    Stop-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $TaskName -TaskPath '\' -Confirm:$false
+    return $true
+  } catch { return $false }
+}
+
+function New-StartupLink([hashtable]$Cmd) {
+  $shell = New-Object -ComObject WScript.Shell
+  $lnk = $shell.CreateShortcut($StartupLink)
+  $lnk.TargetPath = $Cmd.File
+  $lnk.Arguments = $Cmd.Args
+  $lnk.WorkingDirectory = $AppDir
+  $lnk.WindowStyle = 7
+  $lnk.Description = "$AppName - $AppUrl"
+  $lnk.Save()
+}
+
 function Test-SteamRunning { [bool](Get-Process steam -ErrorAction SilentlyContinue) }
 
 function Restart-Steam([string]$SteamDir) {
@@ -177,6 +219,7 @@ if ($Install) {
   }
 
   try {
+    $null = Remove-HelperTask   # so the watchdog does not restart the old helper during the update
     $null = Stop-Helpers
 
     # 1. Copy program files
@@ -199,17 +242,19 @@ if ($Install) {
     }
     Say "  Developer interface: $flag" "  Debug-Schnittstelle: $flag"
 
-    # 3. Windows startup entry
+    # 3. Autostart + watchdog (Task Scheduler); fallback: link in the Startup folder
     $cmd = Get-HelperCommand
-    $shell = New-Object -ComObject WScript.Shell
-    $lnk = $shell.CreateShortcut($StartupLink)
-    $lnk.TargetPath = $cmd.File
-    $lnk.Arguments = $cmd.Args
-    $lnk.WorkingDirectory = $AppDir
-    $lnk.WindowStyle = 7
-    $lnk.Description = "$AppName - $AppUrl"
-    $lnk.Save()
-    Say "  Startup entry:       $StartupLink" "  Autostart:           $StartupLink"
+    $useTask = $true
+    try {
+      Register-HelperTask $cmd
+      if (Test-Path $StartupLink) { Remove-Item $StartupLink -Force }   # replaced by the task (1.0.0)
+      Say "  Autostart:           Task Scheduler '$TaskName' (at logon; restarts the helper if it stops)" "  Autostart:           Aufgabenplanung '$TaskName' (bei Anmeldung; startet den Helfer neu, falls er stoppt)"
+    } catch {
+      $useTask = $false
+      Write-Log "Task Scheduler not available, using the Startup folder: $($_.Exception.Message)"
+      New-StartupLink $cmd
+      Say "  Autostart:           $StartupLink (Task Scheduler not available, no automatic restart)" "  Autostart:           $StartupLink (Aufgabenplanung nicht verfügbar, kein automatischer Neustart)" 'Yellow'
+    }
 
     # 4. Entry in Windows "Installed apps"
     New-Item -Path $UninstallKey -Force | Out-Null
@@ -228,8 +273,12 @@ if ($Install) {
     Say '  Uninstall entry:     Settings > Apps > Installed apps' '  Deinstallation:      Einstellungen > Apps > Installierte Apps'
 
     # 5. Start the background helper
-    Start-Process -FilePath $cmd.File -ArgumentList $cmd.Args -WindowStyle Hidden
     Write-Log "Installed $AppVersion."
+    if ($useTask) {
+      Start-ScheduledTask -TaskName $TaskName -TaskPath '\'
+    } else {
+      Start-Process -FilePath $cmd.File -ArgumentList $cmd.Args -WindowStyle Hidden
+    }
   } catch {
     Say "Installation failed: $($_.Exception.Message)" "Installation fehlgeschlagen: $($_.Exception.Message)" 'Red'
     Finish 1
@@ -264,14 +313,17 @@ if ($Uninstall) {
   Say "$AppName - Uninstall" "$AppName - Deinstallation" 'Cyan'
   Set-Location $env:TEMP   # so the program folder can be deleted
 
+  # Order matters: task first (else the watchdog restarts the helper), then the helper (else it
+  # loads the button again), then the button.
+  if (Remove-HelperTask) { Say '  Autostart task removed.' '  Autostart-Aufgabe entfernt.' }
+  $stopped = @(Stop-Helpers)
+  if ($stopped.Count) { Say '  Background helper stopped.' '  Hintergrund-Helfer beendet.' }
+  if (Test-Path $StartupLink) { Remove-Item $StartupLink -Force; Say '  Startup entry removed.' '  Autostart entfernt.' }
   $url = Get-SharedContextUrl
   if ($url) {
     try { $null = Invoke-SteamJs $url "window.__steamUpdateAllButton && window.__steamUpdateAllButton.stop(); 'ok'" } catch { }
     Say '  Button removed from Steam.' '  Button aus Steam entfernt.'
   }
-  $stopped = @(Stop-Helpers)
-  if ($stopped.Count) { Say '  Background helper stopped.' '  Hintergrund-Helfer beendet.' }
-  if (Test-Path $StartupLink) { Remove-Item $StartupLink -Force; Say '  Startup entry removed.' '  Autostart entfernt.' }
   $steam = Get-SteamDir
   if ($steam) {
     $flag = Join-Path $steam $DebugFlagName
